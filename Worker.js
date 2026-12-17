@@ -46,10 +46,11 @@ function makeRes(body, status = 200, headers = {}) {
 
 /**
  * @param {string} urlStr
+ * @param {string} [base]
  */
-function newUrl(urlStr) {
+function newUrl(urlStr, base) {
     try {
-        return new URL(urlStr)
+        return base ? new URL(urlStr, base) : new URL(urlStr)
     } catch (err) {
         return null
     }
@@ -58,7 +59,10 @@ function newUrl(urlStr) {
 
 addEventListener('fetch', e => {
     const ret = fetchHandler(e)
-        .catch(err => makeRes('cfworker error:\n' + err.stack, 502))
+        .catch(err => {
+            console.error('[Gh-Proxy Error]', err)
+            return makeRes('proxy error: ' + (err && err.message ? err.message : 'Bad Gateway'), 502)
+        })
     e.respondWith(ret)
 })
 
@@ -85,7 +89,7 @@ async function fetchHandler(e) {
     }
     // cfworker 会把路径中的 `//` 合并成 `/`
     path = urlObj.href.substr(urlObj.origin.length + PREFIX.length).replace(/^https?:\/+/, 'https://')
-    if (path.search(exp1) === 0 || path.search(exp5) === 0 || path.search(exp6) === 0 || path.search(exp3) === 0 || path.search(exp4) === 0) {
+    if (path.search(exp1) === 0 || path.search(exp5) === 0 || path.search(exp6) === 0 || path.search(exp3) === 0) {
         return httpHandler(req, path)
     } else if (path.search(exp2) === 0) {
         if (Config.jsdelivr) {
@@ -96,8 +100,12 @@ async function fetchHandler(e) {
             return httpHandler(req, path)
         }
     } else if (path.search(exp4) === 0) {
-        const newUrl = path.replace(/(?<=com\/.+?\/.+?)\/(.+?\/)/, '@$1').replace(/^(?:https?:\/\/)?raw\.(?:githubusercontent|github)\.com/, 'https://cdn.jsdelivr.net/gh')
-        return Response.redirect(newUrl, 302)
+        if (Config.jsdelivr) {
+            const newUrl = path.replace(/(?<=com\/.+?\/.+?)\/(.+?\/)/, '@$1').replace(/^(?:https?:\/\/)?raw\.(?:githubusercontent|github)\.com/, 'https://cdn.jsdelivr.net/gh')
+            return Response.redirect(newUrl, 302)
+        } else {
+            return httpHandler(req, path)
+        }
     } else {
         return fetch(ASSET_URL + path)
     }
@@ -123,12 +131,17 @@ function httpHandler(req, pathname) {
         return new Response(null, PREFLIGHT_INIT);
     }
 
-    // 复制请求头并进行伪装修改
+    // 复制请求头并进行伪装修改（对 git 客户端保留原始 UA，避免影响 git clone）
     const reqHdrNew = new Headers(reqHdrRaw);
-    reqHdrNew.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36");
+    const rawUA = reqHdrRaw.get('user-agent') || '';
+    const isGitRequest = pathname.search(exp3) === 0 || /^git\//i.test(rawUA);
+    if (!isGitRequest) {
+        reqHdrNew.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36");
+    }
     reqHdrNew.set("Accept-Language", "en-US,en;q=0.9");
 
-    // 可选：删除容易暴露真实 IP 的头部（Cloudflare 会自动补）
+    // 删除在 Node/VPS 下会导致上游 Host 校验失败或暴露真实 IP 的头部
+    reqHdrNew.delete("host");
     reqHdrNew.delete("cf-connecting-ip");
     reqHdrNew.delete("x-forwarded-for");
 
@@ -147,13 +160,17 @@ function httpHandler(req, pathname) {
         urlStr = 'https://' + urlStr;
     }
     const urlObj = newUrl(urlStr);
+    if (!urlObj) {
+        return new Response("invalid url", { status: 400 });
+    }
 
+    const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
     /** @type {RequestInit} */
     const reqInit = {
         method: req.method,
         headers: reqHdrNew,
         redirect: 'manual',
-        body: req.body
+        ...(hasBody ? { body: req.body } : {})
     };
     return proxy(urlObj, reqInit);
 }
@@ -177,8 +194,11 @@ async function proxy(urlObj, reqInit) {
         if (checkUrl(_location))
             resHdrNew.set('location', PREFIX + _location)
         else {
-            reqInit.redirect = 'follow'
-            return proxy(newUrl(_location), reqInit)
+            const nextUrl = newUrl(_location, urlObj.href)
+            if (nextUrl) {
+                reqInit.redirect = 'follow'
+                return proxy(nextUrl, reqInit)
+            }
         }
     }
     resHdrNew.set('access-control-expose-headers', '*')
