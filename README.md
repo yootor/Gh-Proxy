@@ -16,7 +16,8 @@
 1. 打开 [Cloudflare Workers](https://workers.cloudflare.com/)，点击 **Create a Worker**。
 2. 复制本仓库的 [Worker.js](https://raw.githubusercontent.com/yootor/Gh-Proxy/main/Worker.js) 粘贴到代码编辑器中，点击 **Save and deploy**。
 3. 可按需修改 `Worker.js` 顶部参数：
-   - `ASSET_URL`：静态首页地址（仅用于 Cloudflare Workers 模式）。
+   - `Config.hideIndex`：防扫描首页开关，默认 `1`（访问首页或非法路径返回伪装 `nginx 404`，不影响正常 GitHub 代理加速）；改为 `0` 可恢复显示静态首页。
+   - `ASSET_URL`：静态首页地址（仅用于 Cloudflare Workers 模式且 `hideIndex: 0` 时）。
    - `PREFIX`：路由前缀，根路径为 `'/'`；如果绑定子路径如 `example.com/gh/*`，请改为 `'/gh/'`（前后斜杠不可省略）。
    - `whiteList`：路径白名单，例如 `['/username/']`，留空表示全部放行。
 
